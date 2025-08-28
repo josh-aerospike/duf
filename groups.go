@@ -26,7 +26,7 @@ type FilterOptions struct {
 }
 
 // renderTables renders all tables.
-func renderTables(m []Mount, filters FilterOptions, opts TableOptions) {
+func renderTables(m []Mount, filters FilterOptions, opts TableOptions, availThresholds []Threshold) {
 	deviceMounts := make(map[string][]Mount)
 	hasOnlyDevices := len(filters.OnlyDevices) != 0
 
@@ -124,7 +124,7 @@ func renderTables(m []Mount, filters FilterOptions, opts TableOptions) {
 		}
 
 		if shouldPrint {
-			printTable(devType, mounts, opts)
+			printTable(devType, mounts, opts, availThresholds)
 		}
 	}
 }

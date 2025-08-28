@@ -42,6 +42,8 @@ const (
 	//mountinfoSuperOptions = 10
 )
 
+var deviceMapperRegex = regexp.MustCompile(`^\/dev\/mapper\/([a-zA-Z0-9_-]+)-([a-zA-Z0-9_-]+)$`)
+
 // Stat returns the mountpoint's stat information.
 func (m *Mount) Stat() unix.Statfs_t {
 	return m.Metadata.(unix.Statfs_t)
@@ -107,10 +109,9 @@ func mounts() ([]Mount, []string, error) {
 
 		// resolve /dev/mapper/* device names
 		if strings.HasPrefix(d.Device, "/dev/mapper/") {
-			re := regexp.MustCompile(`^\/dev\/mapper\/(.*)-(.*)`)
-			match := re.FindAllStringSubmatch(d.Device, -1)
-			if len(match) > 0 && len(match[0]) == 3 {
-				d.Device = filepath.Join("/dev", match[0][1], match[0][2])
+			matches := deviceMapperRegex.FindAllStringSubmatch(d.Device, -1)
+			if len(matches) > 0 && len(matches[0]) == 3 {
+				d.Device = filepath.Join("/dev", matches[0][1], matches[0][2])
 			}
 		}
 

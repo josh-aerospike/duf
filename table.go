@@ -12,6 +12,8 @@ import (
 	"github.com/muesli/termenv"
 )
 
+var sizeRegex = regexp.MustCompile(`^(\d+)([KMGTPE]?)$`)
+
 // TableOptions contains all options for the table.
 type TableOptions struct {
 	Columns []int
@@ -44,7 +46,7 @@ var columns = []Column{
 }
 
 // printTable prints an individual table of mounts.
-func printTable(title string, m []Mount, opts TableOptions) {
+func printTable(title string, m []Mount, opts TableOptions, availThresholds []Threshold) {
 	tab := table.NewWriter()
 	tab.SetAllowedRowLength(int(*width))
 	tab.SetOutputMirror(os.Stdout)
@@ -61,7 +63,7 @@ func printTable(title string, m []Mount, opts TableOptions) {
 		{Number: 1, Hidden: !inColumns(opts.Columns, 1), WidthMax: int(float64(twidth) * 0.4)},
 		{Number: 2, Hidden: !inColumns(opts.Columns, 2), Transformer: sizeTransformer, Align: text.AlignRight, AlignHeader: text.AlignRight},
 		{Number: 3, Hidden: !inColumns(opts.Columns, 3), Transformer: sizeTransformer, Align: text.AlignRight, AlignHeader: text.AlignRight},
-		{Number: 4, Hidden: !inColumns(opts.Columns, 4), Transformer: spaceTransformer, Align: text.AlignRight, AlignHeader: text.AlignRight},
+		{Number: 4, Hidden: !inColumns(opts.Columns, 4), Align: text.AlignRight, AlignHeader: text.AlignRight},
 		{Number: 5, Hidden: !inColumns(opts.Columns, 5), Transformer: barTransformer, AlignHeader: text.AlignCenter},
 		{Number: 6, Hidden: !inColumns(opts.Columns, 6), Align: text.AlignRight, AlignHeader: text.AlignRight},
 		{Number: 7, Hidden: !inColumns(opts.Columns, 7), Align: text.AlignRight, AlignHeader: text.AlignRight},
@@ -102,16 +104,19 @@ func printTable(title string, m []Mount, opts TableOptions) {
 			}
 		}
 
+		// Create a transformer for this row that knows the total space
+		rowSpaceTransformer := createSpaceTransformer(v.Total, availThresholds)
+
 		tab.AppendRow([]interface{}{
 			termenv.String(v.Mountpoint).Foreground(theme.colorBlue), // mounted on
-			v.Total,      // size
-			v.Used,       // used
-			v.Free,       // avail
-			usage,        // use%
-			v.Inodes,     // inodes
-			v.InodesUsed, // inodes used
-			v.InodesFree, // inodes avail
-			inodeUsage,   // inodes use%
+			v.Total,                     // size
+			v.Used,                      // used
+			rowSpaceTransformer(v.Free), // avail (with transformer applied)
+			usage,                       // use%
+			v.Inodes,                    // inodes
+			v.InodesUsed,                // inodes used
+			v.InodesFree,                // inodes avail
+			inodeUsage,                  // inodes use%
 			termenv.String(v.Fstype).Foreground(theme.colorGray), // type
 			termenv.String(v.Device).Foreground(theme.colorGray), // filesystem
 			v.Total,      // size sorting helper
@@ -150,23 +155,66 @@ func sizeTransformer(val interface{}) string {
 	return sizeToString(val.(uint64))
 }
 
-// spaceTransformer makes a size human-readable and applies a color coding.
-func spaceTransformer(val interface{}) string {
-	free := val.(uint64)
+// createSpaceTransformer creates a transformer that can access both total and free space
+func createSpaceTransformer(total uint64, availThresholds []Threshold) func(interface{}) string {
+	return func(val interface{}) string {
+		free := val.(uint64)
 
-	s := termenv.String(sizeToString(free))
-	redAvail, _ := stringToSize(strings.Split(*availThreshold, ",")[1])
-	yellowAvail, _ := stringToSize(strings.Split(*availThreshold, ",")[0])
-	switch {
-	case free < redAvail:
-		s = s.Foreground(theme.colorRed)
-	case free < yellowAvail:
-		s = s.Foreground(theme.colorYellow)
-	default:
-		s = s.Foreground(theme.colorGreen)
+		s := termenv.String(sizeToString(free))
+
+		// Calculate percentage for better color coding
+		var percentage float64
+		if total > 0 {
+			percentage = float64(free) / float64(total)
+		}
+
+		// Use custom thresholds if provided, otherwise use default percentage-based thresholds
+		if len(availThresholds) == 2 {
+			// Custom thresholds provided
+			yellowThreshold := availThresholds[0]
+			redThreshold := availThresholds[1]
+
+			var shouldColor bool
+			switch {
+			case yellowThreshold.Type == ThresholdPercentage:
+				// Percentage-based thresholds
+				if percentage > 0 && percentage < yellowThreshold.Value {
+					s = s.Foreground(theme.colorYellow)
+					shouldColor = true
+				}
+				if percentage > 0 && percentage < redThreshold.Value {
+					s = s.Foreground(theme.colorRed)
+					shouldColor = true
+				}
+			case yellowThreshold.Type == ThresholdAbsolute:
+				// Absolute size thresholds
+				if free < uint64(yellowThreshold.Value) {
+					s = s.Foreground(theme.colorYellow)
+					shouldColor = true
+				}
+				if free < uint64(redThreshold.Value) {
+					s = s.Foreground(theme.colorRed)
+					shouldColor = true
+				}
+			}
+
+			if !shouldColor {
+				s = s.Foreground(theme.colorGreen)
+			}
+		} else {
+			// Default percentage-based thresholds
+			switch {
+			case percentage > 0 && percentage < 0.1: // Less than 10% free
+				s = s.Foreground(theme.colorRed)
+			case percentage > 0 && percentage < 0.25: // Less than 25% free
+				s = s.Foreground(theme.colorYellow)
+			default:
+				s = s.Foreground(theme.colorGreen)
+			}
+		}
+
+		return s.String()
 	}
-
-	return s.String()
 }
 
 // barTransformer transforms a percentage into a progress-bar.
@@ -268,8 +316,7 @@ func sizeToString(size uint64) (str string) {
 
 // stringToSize transforms an SI size into a number.
 func stringToSize(s string) (size uint64, err error) {
-	regex := regexp.MustCompile(`^(\d+)([KMGTPE]?)$`)
-	matches := regex.FindStringSubmatch(s)
+	matches := sizeRegex.FindStringSubmatch(s)
 	if len(matches) == 0 {
 		return 0, fmt.Errorf("'%s' is not valid, must have integer with optional SI prefix", s)
 	}

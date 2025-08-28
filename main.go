@@ -43,7 +43,7 @@ var (
 	themeOpt = flag.String("theme", defaultThemeName(), "color themes: dark, light, ansi")
 	styleOpt = flag.String("style", defaultStyleName(), "style: unicode, ascii")
 
-	availThreshold = flag.String("avail-threshold", "10G,1G", "specifies the coloring threshold (yellow, red) of the avail column, must be integer with optional SI prefixes")
+	availThreshold = flag.String("avail-threshold", "", "specifies the coloring threshold (yellow, red) of the avail column. Supports absolute sizes (e.g., '10G,1G') or percentages (e.g., '25%,10%'). If not specified, percentage-based thresholds (25%,10%) are used instead")
 	usageThreshold = flag.String("usage-threshold", "0.5,0.9", "specifies the coloring threshold (yellow, red) of the usage bars as a floating point number from 0 to 1")
 
 	inodes     = flag.Bool("inodes", false, "list inode information instead of block usage")
@@ -140,6 +140,45 @@ func findInKey(str string, km map[string]struct{}) bool {
 	}
 
 	return false
+}
+
+// ThresholdType represents whether a threshold is percentage-based or absolute
+type ThresholdType int
+
+const (
+	ThresholdPercentage ThresholdType = iota
+	ThresholdAbsolute
+)
+
+// Threshold represents a single threshold value with its type
+type Threshold struct {
+	Type  ThresholdType
+	Value float64 // percentage (0.0-1.0) or absolute size in bytes
+}
+
+// parseThreshold parses a threshold string and returns a Threshold struct
+func parseThreshold(threshold string) (Threshold, error) {
+	threshold = strings.TrimSpace(threshold)
+
+	// Check if it's a percentage
+	if strings.HasSuffix(threshold, "%") {
+		percentStr := strings.TrimSuffix(threshold, "%")
+		percent, err := strconv.ParseFloat(percentStr, 64)
+		if err != nil {
+			return Threshold{}, fmt.Errorf("invalid percentage threshold '%s': %v", threshold, err)
+		}
+		if percent < 0 || percent > 100 {
+			return Threshold{}, fmt.Errorf("percentage threshold must be between 0 and 100, got %f", percent)
+		}
+		return Threshold{Type: ThresholdPercentage, Value: percent / 100.0}, nil
+	}
+
+	// Try to parse as absolute size
+	size, err := stringToSize(threshold)
+	if err != nil {
+		return Threshold{}, fmt.Errorf("invalid threshold '%s': %v", threshold, err)
+	}
+	return Threshold{Type: ThresholdAbsolute, Value: float64(size)}, nil
 }
 
 func main() {
@@ -265,17 +304,21 @@ func main() {
 		m = mounts
 	}
 
-	// validate availability thresholds
-	availbilityThresholds := strings.Split(*availThreshold, ",")
-	if len(availbilityThresholds) != 2 {
-		fmt.Fprintln(os.Stderr, fmt.Errorf("error parsing avail-threshold: invalid option '%s'", *availThreshold))
-		os.Exit(1)
-	}
-	for _, threshold := range availbilityThresholds {
-		_, err = stringToSize(threshold)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "error parsing avail-threshold:", err)
+	// validate availability thresholds (optional)
+	var availbilityThresholds []Threshold
+	if *availThreshold != "" {
+		thresholdStrings := strings.Split(*availThreshold, ",")
+		if len(thresholdStrings) != 2 {
+			fmt.Fprintln(os.Stderr, fmt.Errorf("error parsing avail-threshold: invalid option '%s'", *availThreshold))
 			os.Exit(1)
+		}
+		for _, thresholdStr := range thresholdStrings {
+			threshold, err := parseThreshold(thresholdStr)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "error parsing avail-threshold:", err)
+				os.Exit(1)
+			}
+			availbilityThresholds = append(availbilityThresholds, threshold)
 		}
 	}
 
@@ -317,5 +360,5 @@ func main() {
 		Columns: columns,
 		SortBy:  sortCol,
 		Style:   style,
-	})
+	}, availbilityThresholds)
 }
