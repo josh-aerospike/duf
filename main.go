@@ -347,10 +347,14 @@ func main() {
 	isTerminal := term.IsTerminal(int(os.Stdout.Fd()))
 	if isTerminal && *width == 0 {
 		w, _, err := term.GetSize(int(os.Stdout.Fd()))
-		if err == nil {
+		if err == nil && w > 0 {
 			*width = uint(w)
+		} else {
+			fmt.Fprintln(os.Stderr, "error getting terminal width:", err)
+			os.Exit(1)
 		}
 	}
+
 	if *width == 0 {
 		*width = 80
 	}
